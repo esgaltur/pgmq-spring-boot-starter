@@ -42,7 +42,7 @@ class PgmqListenerModeComparisonTest {
 
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
-            DockerImageName.parse("ghcr.io/pgmq/pg18-pgmq:v1.10.0")
+            DockerImageName.parse("ghcr.io/pgmq/pg18-pgmq:v1.13.2")
                     .asCompatibleSubstituteFor("postgres"))
             .withDatabaseName("pgmq_benchmark")
             .withUsername("postgres")

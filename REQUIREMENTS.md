@@ -9,7 +9,7 @@ This document outlines the system, software, and dependency requirements for usi
 - **Extension:** The [`pgmq`](https://github.com/pgmq/pgmq) extension must be available on your PostgreSQL server. Without it the application stops at startup with an explanation (since 0.3.0), unless `spring.pgmq.initialize-schema=never`.
   - *Note:* If you are using a managed database provider (like AWS RDS, GCP Cloud SQL, or Azure), ensure they support installing custom extensions or provide `pgmq` natively (e.g., Tembo Cloud).
   - PGMQ 1.10 or newer is required for the complementary throttled `LISTEN/NOTIFY` wake-up mode. PGMQ remains the durable queue in this mode; older versions automatically fall back to polling.
-  - *Self-managed servers:* PGMQ 1.10 is plain SQL. Copy `pgmq.control` and `pgmq--1.10.0.sql` into `$(pg_config --sharedir)/extension`; no package or compiled module is needed, and the database owner can create the extension without superuser rights (`superuser = false` in the control file).
+  - *Self-managed servers:* PGMQ is plain SQL. Copy `pgmq.control` and `pgmq--1.13.2.sql` into `$(pg_config --sharedir)/extension`; no package or compiled module is needed, and the database owner can create the extension without superuser rights (`superuser = false` in the control file).
 
 ### Java Development Kit (JDK)
 - **Version:** Java 17 or higher. 
@@ -38,7 +38,7 @@ If you wish to contribute to the source code, you will need the following tools:
 
 - **Maven:** `3.8.x` or higher for building the project.
 - **Docker:** Required for running the integration test suite. 
-  - The project uses **Testcontainers** to spin up PostgreSQL with PGMQ from `ghcr.io/pgmq/pg18-pgmq:v1.10.0` during the `mvn test` phase, and a stock `postgres:16-alpine` to check the startup failure when the extension is missing.
+  - The project uses **Testcontainers** to spin up PostgreSQL with PGMQ from `ghcr.io/pgmq/pg18-pgmq:v1.13.2` during the `mvn test` phase, and a stock `postgres:16-alpine` to check the startup failure when the extension is missing.
 
 ### LISTEN connection
 

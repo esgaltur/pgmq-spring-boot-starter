@@ -12,13 +12,13 @@
     <img src="https://img.shields.io/badge/Spring_Boot-4.0-6DB33F?logo=springboot&amp;logoColor=white" alt="Spring Boot 4.0" />
     <img src="https://img.shields.io/badge/PostgreSQL-14%2B-336791?logo=postgresql&amp;logoColor=white" alt="PostgreSQL 14+" />
     <img src="https://img.shields.io/badge/license-MIT-13233A" alt="MIT License" />
-    <img src="https://img.shields.io/badge/release-0.3.0-336791" alt="Release 0.3.0" />
+    <img src="https://img.shields.io/badge/release-0.4.0-336791" alt="Release 0.4.0" />
   </p>
 </div>
 
 <br/>
 
-> **Release 0.3.0.** Covered by unit and integration tests against PostgreSQL with PGMQ. Its first
+> **Release 0.4.0.** Covered by unit and integration tests against PostgreSQL with PGMQ. Its first
 > production use is [MonoPath](https://monopath.app/), a puzzle game, for reminder delivery and
 > background work. Reports and contributions are welcome.
 
@@ -44,6 +44,8 @@ This library acts as a native Spring Boot Auto-Configuration module bridging the
   message finalization, and processed-message tracking in one transaction.
 - **High Throughput Batching:** Process messages in bulk by accepting `List<T>` parameters.
 - **Concurrent Consumer Scaling:** Spin up multiple parallel threads per queue effortlessly.
+- **Several Instances:** Run as many pods as you like on one queue: each message is processed once
+  at a time, and `extendVisibility = true` keeps slow handlers from being picked up twice.
 - **Complementary Notification Wake-ups:** Combine durable PGMQ reads with native PostgreSQL
   `LISTEN/NOTIFY` for fast wake-ups and periodic polling for recovery.
 - **Delayed Messaging:** Schedule work for the future without needing Quartz or Cron.
@@ -80,7 +82,7 @@ Releases are published to **GitHub Packages**. Add the repository and the starte
 <dependency>
     <groupId>io.github.esgaltur</groupId>
     <artifactId>pgmq-spring-boot-starter</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
 </dependency>
 ```
 
@@ -96,7 +98,7 @@ repositories {
         content { includeGroup("io.github.esgaltur") }
     }
 }
-dependencies { implementation("io.github.esgaltur:pgmq-spring-boot-starter:0.3.0") }
+dependencies { implementation("io.github.esgaltur:pgmq-spring-boot-starter:0.4.0") }
 ```
 
 GitHub Packages asks for a token even for public packages: in GitHub Actions the workflow's
@@ -258,9 +260,11 @@ Why choose Postgres for messaging instead of Kafka, RabbitMQ, or AWS SQS?
 
 ### In production: MonoPath
 
-[MonoPath](https://monopath.app/), a logic-puzzle game, is the starter's first production user. It runs
-two Spring Boot instances and PostgreSQL 16 on one small VM, with PGMQ 1.10.0 installed by copying its
-two SQL files and created by Liquibase (`initialize-schema: never`).
+[MonoPath](https://monopath.app/), a logic-puzzle game, was the starter's first production user. It ran
+two Spring Boot instances and PostgreSQL 16 on one small VM, with PGMQ installed by copying its SQL
+files (1.10.0, upgraded in place to 1.13.2) and created by Liquibase (`initialize-schema: never`).
+On 28 November 2026 MonoPath moved its backend to Quarkus, with a Quarkus port of this starter; the
+queues below kept their settings.
 
 | Queue | Work | Starter features used |
 | --- | --- | --- |
@@ -451,6 +455,36 @@ effects such as HTTP calls can still happen twice if the process fails after the
 remote system accepts the call but before the database transaction commits.
 Use an idempotency key accepted by the remote system for those integrations.
 
+### Several Instances (Kubernetes Pods)
+Any number of application instances can consume the same queues; no leader or partitioning is needed.
+`pgmq.read` claims messages with `FOR UPDATE SKIP LOCKED` and makes them invisible for `vt` seconds,
+so concurrent readers on different pods get different messages. Retry counts, backoff and dead-lettering
+are stored in PostgreSQL and seen alike by every pod, and the messages of a pod that dies come back after
+their `vt`. In `notify` mode a short database lease lets one pod perform the immediate read of a
+broadcast notification while recovery scans still run on every pod.
+
+The one rule: **a handler must finish within `vt`**. When it does not, the message becomes visible
+again and another pod processes it at the same time. With the default `transactional = true` only one of
+the two commits its database work (the other cannot archive the message and rolls back), but external
+side effects happen twice; with `transactional = false` the handler simply runs twice. Either keep `vt`
+well above the slowest handler, or let the starter extend it while the handler runs:
+
+```java
+@PgmqListener(queue = "board_generation", transactional = false, vt = 30, extendVisibility = true)
+public void generateBoard(BoardRequest request) {
+    // Takes seconds or minutes: the message stays invisible until this returns, and still
+    // reappears within 30 seconds if the pod is killed.
+}
+```
+
+`extendVisibility` pushes the timeout forward by `vt` every `vt / 2` seconds, using a pooled connection
+briefly each time. A handler that hangs therefore keeps its message until the application stops.
+
+Pods starting together against a new database are safe too: schema initialization runs under a
+PostgreSQL advisory lock, and enabling insert notifications takes the per-queue lock `pgmq.create`
+uses, so no pod fails or silently falls back to polling because another one started at the same moment.
+Ordering is not preserved across pods (nor across `concurrency` workers).
+
 ### Poison Pill Handling (Dead Letter Queues)
 If a payload is malformed, throwing exceptions repeatedly causes an infinite loop. Route poison pills safely to a DLQ.
 
@@ -505,7 +539,8 @@ initializer.
 
 If that fails, for example because the pgmq extension is not installed on the
 PostgreSQL server or the role may not create it, the application stops at startup
-with an explanation instead of starting without queues (since 0.3.0).
+with an explanation instead of starting without queues (since 0.3.0). Several
+instances starting at once initialize one after another under an advisory lock.
 
 **For Production Environments**, it is an industry standard to manage schemas explicitly via Flyway or Liquibase. You can disable the library's auto-DDL and run the SQL yourself:
 
@@ -586,7 +621,9 @@ Without this bean, the primary application datasource is used.
 
 We believe in testing against real infrastructure. This project uses **Testcontainers** to spin up a real PostgreSQL instance during the `mvn test` phase.
 
-The test suite validates complex asynchronous mechanics, race conditions, and transactional boundaries using the pinned `ghcr.io/pgmq/pg18-pgmq:v1.10.0` Docker image.
+The test suite validates complex asynchronous mechanics, race conditions, and transactional boundaries using the pinned `ghcr.io/pgmq/pg18-pgmq:v1.13.2` Docker image.
+`PgmqMultiInstanceIntegrationTest` starts two application instances together on a new database and
+checks that every message is processed exactly once, none is lost, and slow handlers are not run twice.
 
 To run the suite locally, ensure your Docker daemon is running and execute:
 ```bash

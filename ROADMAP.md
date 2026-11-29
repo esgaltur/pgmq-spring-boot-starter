@@ -2,9 +2,9 @@
 
 This document outlines the planned features, enhancements, and milestones for the `pgmq-spring-boot-starter` project. The roadmap changes with feedback and adoption.
 
-## 🎯 Current Status: v0.3.0
+## 🎯 Current Status: v0.4.0
 
-Released on GitHub Packages: 0.1.0, 0.2.0 and 0.3.0. In production use by [MonoPath](https://monopath.app/).
+Released on GitHub Packages: 0.1.0, 0.2.0, 0.3.0 and 0.4.0. In production use by [MonoPath](https://monopath.app/).
 - ✅ `@PgmqListener` for declarative message consumption.
 - ✅ `PgmqTemplate` for message production and synchronous consumption.
 - ✅ Transactional Outbox built-in (Spring `@Transactional` integration).
@@ -18,6 +18,8 @@ Released on GitHub Packages: 0.1.0, 0.2.0 and 0.3.0. In production use by [MonoP
 - ✅ Payloads through the application's Jackson 3 or Jackson 2 mapper (`PgmqPayloadCodec`, 0.1.0).
 - ✅ `@PgmqListener(transactional = false)` for long-running handlers (0.2.0).
 - ✅ Startup fails with an explanation when the PGMQ extension is unavailable (0.3.0).
+- ✅ Several instances: safe concurrent startup and `@PgmqListener(extendVisibility = true)` for
+  handlers that may outlive their visibility timeout (0.4.0).
 
 ### Known follow-ups from production
 - [ ] **Quieter expected retries:** every retry is logged at ERROR with a stack trace, so expected

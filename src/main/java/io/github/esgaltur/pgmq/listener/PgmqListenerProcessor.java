@@ -33,6 +33,7 @@ public class PgmqListenerProcessor implements SmartLifecycle {
     private final ThreadPoolTaskScheduler taskScheduler = new ThreadPoolTaskScheduler();
     private final List<Future<?>> futures = new ArrayList<>();
     private volatile boolean running = false;
+    private volatile PgmqVisibilityExtender visibilityExtender;
 
     @Override
     public void start() {
@@ -90,6 +91,9 @@ public class PgmqListenerProcessor implements SmartLifecycle {
         taskScheduler.setWaitForTasksToCompleteOnShutdown(true);
         taskScheduler.setAwaitTerminationSeconds((int) pgmqProperties.getShutdownTimeout().getSeconds());
         taskScheduler.initialize();
+        if (listeners.stream().anyMatch(listener -> listener.annotation().extendVisibility())) {
+            visibilityExtender = new PgmqVisibilityExtender(pgmqTemplate);
+        }
 
         this.running = true;
         listenerStatus.processorStarted();
@@ -170,9 +174,12 @@ public class PgmqListenerProcessor implements SmartLifecycle {
             if (batchToProcess.isEmpty()) return true;
 
             long processingStartedAt = System.nanoTime();
-            boolean successful = metadata.batch()
-                    ? processBatch(metadata, queue, batchToProcess)
-                    : processSequentially(metadata, queue, batchToProcess);
+            boolean successful;
+            try (PgmqVisibilityExtender.Lease lease = extendVisibility(metadata, batchToProcess)) {
+                successful = metadata.batch()
+                        ? processBatch(metadata, queue, batchToProcess, lease)
+                        : processSequentially(metadata, queue, batchToProcess, lease);
+            }
             listenerMetrics.processingCompleted(
                     queue,
                     successful ? "success" : "failure",
@@ -187,7 +194,24 @@ public class PgmqListenerProcessor implements SmartLifecycle {
         return true;
     }
 
-    private boolean processBatch(PgmqListenerMetadata metadata, String queue, List<PgmqMessage<?>> batch) {
+    private PgmqVisibilityExtender.Lease extendVisibility(
+            PgmqListenerMetadata metadata,
+            List<PgmqMessage<?>> messages) {
+        PgmqVisibilityExtender extender = visibilityExtender;
+        if (!metadata.annotation().extendVisibility() || extender == null) {
+            return PgmqVisibilityExtender.Lease.NONE;
+        }
+        return extender.extend(
+                metadata.queue(),
+                metadata.annotation().vt(),
+                messages.stream().map(PgmqMessage::getMsgId).toList());
+    }
+
+    private boolean processBatch(
+            PgmqListenerMetadata metadata,
+            String queue,
+            List<PgmqMessage<?>> batch,
+            PgmqVisibilityExtender.Lease lease) {
         try {
             int processed = messageHandler.processBatch(metadata, batch);
             for (int index = 0; index < processed; index++) {
@@ -196,16 +220,22 @@ public class PgmqListenerProcessor implements SmartLifecycle {
             return true;
         } catch (Exception e) {
             log.error("Error processing batch for queue {}.", queue, e);
+            lease.close();
             handleBackoffForBatch(metadata, queue, batch);
             return false;
         }
     }
 
-    private boolean processSequentially(PgmqListenerMetadata metadata, String queue, List<PgmqMessage<?>> batch) {
+    private boolean processSequentially(
+            PgmqListenerMetadata metadata,
+            String queue,
+            List<PgmqMessage<?>> batch,
+            PgmqVisibilityExtender.Lease lease) {
         boolean successful = true;
         for (PgmqMessage<?> msg : batch) {
             try {
                 PgmqMessageHandler.Outcome outcome = messageHandler.processSingle(metadata, msg);
+                lease.release(msg.getMsgId());
                 if (outcome == PgmqMessageHandler.Outcome.DUPLICATE) {
                     log.debug("Message {} from queue {} was already processed. Skipping.",
                             msg.getMsgId(), queue);
@@ -215,6 +245,7 @@ public class PgmqListenerProcessor implements SmartLifecycle {
             } catch (Exception e) {
                 successful = false;
                 log.error("Error processing message {} from queue {}.", msg.getMsgId(), queue, e);
+                lease.release(msg.getMsgId());
                 handleBackoff(metadata, queue, msg);
                 recordMetric("failure", queue);
             }
@@ -263,6 +294,11 @@ public class PgmqListenerProcessor implements SmartLifecycle {
         futures.clear();
         
         taskScheduler.shutdown();
+        // Only after the workers: messages still being processed during shutdown stay protected.
+        if (visibilityExtender != null) {
+            visibilityExtender.close();
+            visibilityExtender = null;
+        }
         listenerStatus.processorStopped();
         
         log.info("PGMQ Listener Processor successfully stopped.");

@@ -60,6 +60,19 @@ public @interface PgmqListener {
     boolean transactional() default true;
 
     /**
+     * If true, the visibility timeout of messages this listener has read is pushed forward by
+     * {@link #vt()} seconds every {@code vt / 2} seconds until each message is finalized or fails.
+     * Without it, a message whose handler runs longer than {@code vt} becomes visible again and
+     * another worker or application instance processes it a second time, concurrently.
+     * <p>Use it for handlers whose duration is not reliably far below {@code vt}, typically
+     * {@code transactional = false} ones. A small {@code vt} then still lets the messages of a
+     * crashed instance return quickly. A handler that hangs keeps its message invisible until the
+     * application stops. Each extension uses a pooled connection briefly, so leave the pool room
+     * for it when transactional workers hold connections.</p>
+     */
+    boolean extendVisibility() default false;
+
+    /**
      * Maximum number of times a message can be read before being considered a poison pill.
      * Set to 0 or negative to disable (default).
      */

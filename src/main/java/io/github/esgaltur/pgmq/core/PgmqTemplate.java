@@ -82,11 +82,19 @@ public class PgmqTemplate {
      * @param throttleIntervalMillis Minimum milliseconds between notifications.
      */
     public void enableInsertNotifications(String queueName, int throttleIntervalMillis) {
+        // pgmq.enable_notify_insert drops and re-creates the trigger without a lock, so instances
+        // starting together fail with "trigger ... already exists". The subquery takes the per-queue
+        // advisory lock pgmq.create uses first (volatile, so it is not flattened), held to commit.
         jdbcTemplate.execute(
-            "SELECT pgmq.enable_notify_insert(?, ?)",
+            """
+            SELECT pgmq.enable_notify_insert(locked.queue_name, ?)
+            FROM (SELECT ?::text AS queue_name,
+                         pg_advisory_xact_lock(hashtext('pgmq.queue_' || ?::text)) AS acquired) AS locked
+            """,
             (PreparedStatementCallback<Void>) preparedStatement -> {
-                preparedStatement.setString(1, queueName);
-                preparedStatement.setInt(2, throttleIntervalMillis);
+                preparedStatement.setInt(1, throttleIntervalMillis);
+                preparedStatement.setString(2, queueName);
+                preparedStatement.setString(3, queueName);
                 preparedStatement.execute();
                 return null;
             }
@@ -263,6 +271,23 @@ public class PgmqTemplate {
             Object.class,
             queueName, msgId, vtSeconds
         );
+    }
+
+    /**
+     * Makes a message invisible for another {@code vtSeconds} from now, unless it is already gone.
+     * Unlike {@link #setVt}, a missing message is a normal outcome here, not an error.
+     *
+     * @param queueName The name of the queue.
+     * @param msgId The message ID.
+     * @param vtSeconds Seconds from now during which the message stays invisible.
+     * @return true if the message still existed and was extended.
+     */
+    public boolean extendVisibility(String queueName, long msgId, int vtSeconds) {
+        return !jdbcTemplate.queryForList(
+            "SELECT msg_id FROM pgmq.set_vt(?, ?, ?)",
+            Long.class,
+            queueName, msgId, vtSeconds
+        ).isEmpty();
     }
 
     /**
